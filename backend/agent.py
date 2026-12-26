@@ -44,6 +44,14 @@ def script_lang(text):
     return None
 
 
+# plain "yes" replies are understood in code, so they never need the AI
+YES_RE = re.compile(
+    r"^\W*(?:yes|yeah|yep|yup|ok|okay|correct|confirm(?:ed)?|sure|right|y|"
+    r"haan|han|haa|ha|ji|ji haan|haan ji|sahi|sahi hai|theek hai|thik hai|"
+    r"haan sahi hai|haan theek hai|haan thik hai|हाँ|हां|जी|जी हाँ|सही|सही है|ठीक है|"
+    r"हाँ,? सही है|ஆம்|சரி|ஆம்,? சரி)\W*(?:,?\s*(?:yes|correct|sahi hai|theek hai|சரி))?\W*$",
+    re.I)
+
 HINGLISH_HINTS = re.compile(
     r"\b(hai|haan|nahi|nahin|kal|parso|aaj|subah|shaam|dopahar|mera|mujhe|ghar|"
     r"karo|theek|sahi|bhej\w*|tha|the|ka|ki|ke)\b", re.I)
@@ -127,6 +135,7 @@ def city_from_pincode(pin, default):
 # ---------------------------------------------------------------- the AI (understanding only)
 _client = None
 
+
 def llm():
     global _client
     if _client is None:
@@ -178,12 +187,15 @@ def analyze(text, name, reason, stage):
             usage = (getattr(um, "prompt_token_count", 0) or 0,
                      getattr(um, "candidates_token_count", 0) or 0)
             return data, usage
-        except Exception:
-            time.sleep(1.5 * (attempt + 1))
+        except Exception as e:
+            print(f"[LLM error] {str(e)[:200]}")
+            time.sleep(4 * (attempt + 1))
     return {"intent": "unclear", "language": None, "date": None, "slot": None}, (0, 0)
 
 
 # ---------------------------------------------------------------- the conversation
+PREPAID_RE = re.compile(r"online|ऑनलाइन|prepaid|upi|ஆன்லைன்|card|कार्ड|digital", re.I)
+
 OPENERS = {
     "CUSTOMER_NOT_REACHABLE": "open_reach",
     "FUTURE_DELIVERY_REQUESTED": "open_reach",
@@ -262,10 +274,16 @@ class Conversation:
                                    and re.search(r"\d", text)):
             return self._on_address(text)
 
-        data, usage = analyze(text, self.name, self.reason, self.stage)
+        if self.stage == "confirm" and YES_RE.match(text.strip()):
+            data, usage = {"intent": "yes", "language": None, "date": None, "slot": None}, (0, 0)
+        else:
+            data, usage = analyze(text, self.name, self.reason, self.stage)
         self.tokens_in += usage[0]
         self.tokens_out += usage[1]
         intent = data.get("intent") or "unclear"
+        if (intent in ("unclear", "offtopic") and self.reason == "COD_NOT_READY"
+                and PREPAID_RE.search(text)):
+            intent = "prepaid"
 
         lang = script_lang(text) or data.get("language")
         if lang == "hi" and not script_lang(text):
@@ -349,6 +367,13 @@ class Conversation:
 
     def _on_address(self, text):
         a = extract_address(text)
+        # a short message holding only a new pincode ("Sorry, it is 400021") corrects
+        # the pincode and keeps the house line and landmark already collected
+        rest = PIN_RE.sub(" ", text)
+        correction = bool(self.addr.get("line1") and PIN_RE.search(text)
+                          and not re.search(r"\d", rest) and len(rest.split()) <= 6)
+        if correction:
+            a = {"line1": None, "landmark": None, "pincode": PIN_RE.search(text).group(0)}
         for k in ("line1", "landmark", "pincode"):
             if a[k]:
                 self.addr[k] = a[k]
@@ -398,7 +423,8 @@ class Conversation:
             self.log("tms_error", f"{p['type']}: {str(e)[:150]}")
             return self._handoff("TMS write failed")
         self.log("tms_write", f"{p['type']} done")
-        self.stage, self.pending, self.part = "done", None, {}
+        done_stage = "open" if p["type"] == "address" else "done"
+        self.stage, self.pending, self.part = done_stage, None, {}
         if p["type"] == "reattempt":
             return [self._send("done_reattempt", date=fmt_date(p["date"]),
                                slot=SLOT_LABEL[self.lang][p["slot"]])]
