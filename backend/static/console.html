@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NDR Ops Console</title>
+<style>
+body{font:14px system-ui;margin:16px;color:#1c2430}
+.m{display:inline-block;border:1px solid #ccd;border-radius:8px;padding:8px 14px;margin:0 8px 8px 0}
+.m b{display:block;font-size:20px}
+.cols{display:flex;gap:16px;flex-wrap:wrap}.cols>div{flex:1;min-width:320px}
+table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid #eee;text-align:left}
+tbody tr{cursor:pointer}tbody tr:hover{background:#f2f6ff}
+#chat p{padding:8px 10px;border-radius:8px;background:#eef;margin:6px 0;white-space:pre-wrap}
+#chat p.customer{background:#e5f7e5}#chat p.ops{background:#fff1d6}
+button,select,input{font:inherit;padding:5px 10px}
+</style>
+<h2>Dellivery NDR Rescue: Ops Console</h2>
+<div id="metrics"></div>
+<p>Status <select id="fs"><option value="">all</option><option>waiting</option><option>needs_human</option>
+<option>rescued</option><option>rto</option><option>opted_out</option><option>closed</option></select>
+Reason <select id="fr"><option value="">all</option><option>CUSTOMER_NOT_REACHABLE</option><option>ADDRESS_ISSUE</option>
+<option>COD_NOT_READY</option><option>CUSTOMER_REFUSED</option><option>FUTURE_DELIVERY_REQUESTED</option></select>
+<button id="poll">Contact 5 new NDRs</button> <span id="note"></span></p>
+<div class="cols">
+<div><table><thead><tr><th>AWB</th><th>Name</th><th>Reason</th><th>Lang</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div><div id="head">Click a row to see the conversation.</div><div id="chat"></div>
+<div id="actions" hidden><button id="take">Take over</button> <button id="rel">Return to agent</button>
+<a id="link" target="_blank">Open customer chat</a>
+<p><input id="text" placeholder="Reply as ops"> <button id="send">Send</button></p>
+<h4>Timeline</h4><div id="events"></div></div></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let current = null;
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.detail);
+  return d;
+}
+async function refresh() {
+  const d = await api("/api/ops/conversations"), m = d.metrics;
+  $("metrics").replaceChildren(...[["Contacted", m.contacted], ["Resolved", m.resolved], ["Rescued %", m.rescued_pct],
+    ["Avg minutes to resolve", m.avg_minutes_to_resolve ?? "-"]].map(([k, v]) => {
+      const box = el("span", k, "m"); box.appendChild(el("b", v)); return box; }));
+  $("rows").replaceChildren(...d.conversations
+    .filter(c => (!$("fs").value || c.status === $("fs").value) && (!$("fr").value || c.reason === $("fr").value))
+    .map(c => { const tr = document.createElement("tr");
+      tr.append(...[c.awb, c.name, c.reason, c.language, c.status].map(v => el("td", v)));
+      tr.onclick = () => { current = c.id; show(); }; return tr; }));
+  if (current) await show();
+}
+async function show() {
+  const d = await api("/api/ops/conversations/" + current);
+  $("head").textContent = d.awb + " | " + d.status + (d.human ? " | handled by a person" : " | handled by the agent");
+  $("chat").replaceChildren(...d.history.map(h => el("p", h.from + ": " + h.text, h.from)));
+  $("events").replaceChildren(...d.events.map(e => el("div", e.at.slice(11, 19) + "  " + e.kind + "  " + e.detail)));
+  $("link").href = "/chat/" + current;
+  $("actions").hidden = false;
+}
+const run = f => async () => { try { await f(); await refresh(); $("note").textContent = ""; } catch (e) { $("note").textContent = e.message; } };
+$("take").onclick = run(() => api(`/api/ops/conversations/${current}/takeover`, {}));
+$("rel").onclick = run(() => api(`/api/ops/conversations/${current}/release`, {}));
+$("send").onclick = run(async () => { await api(`/api/ops/conversations/${current}/reply`, {text: $("text").value}); $("text").value = ""; });
+$("poll").onclick = run(async () => { $("note").textContent = "Contacting..."; await api("/api/ops/poll", {limit: 5}); });
+$("fs").onchange = $("fr").onchange = run(async () => {});
+run(async () => {})();
+setInterval(run(async () => {}), 5000);
+</script>

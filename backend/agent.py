@@ -265,13 +265,15 @@ class Conversation:
 
     def handle(self, text):
         self.history.append(("customer", text))
-        self.log("customer_message", mask_for_llm(text, self.name))
+        is_address = bool(PIN_RE.search(text) or (self.reason == "ADDRESS_ISSUE" and text.count(",") >= 2
+                                                  and re.search(r"\d", text)))
+        self.log("customer_message",
+                 "(address, not logged)" if is_address else mask_for_llm(text, self.name))
         if self.human or self.opted_out or self.stage == "closed":
             return []
         if STOP_RE.search(text):
             return self._opt_out()
-        if PIN_RE.search(text) or (self.reason == "ADDRESS_ISSUE" and text.count(",") >= 2
-                                   and re.search(r"\d", text)):
+        if is_address:
             return self._on_address(text)
 
         if self.stage == "confirm" and YES_RE.match(text.strip()):

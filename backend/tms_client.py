@@ -34,11 +34,21 @@ class RateLimiter:
             time.sleep(sleep_for)
 
 
+_LIMITERS = {}
+_LIMITERS_LOCK = threading.Lock()
+
+
+def limiter_for(api_key):
+    """The TMS limit is per key, so all clients with the same key must share it."""
+    with _LIMITERS_LOCK:
+        return _LIMITERS.setdefault(api_key, RateLimiter())
+
+
 class TMSClient:
     def __init__(self, api_key, base=BASE):
         self.base = base
         self.headers = {"Authorization": f"Bearer {api_key}"}
-        self.limiter = RateLimiter()
+        self.limiter = limiter_for(api_key)
 
     def _request(self, method, path, params=None, json=None, idem_key=None, max_tries=7):
         headers = dict(self.headers)

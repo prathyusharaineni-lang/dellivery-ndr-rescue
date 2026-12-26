@@ -34,7 +34,8 @@ def run(reason, language, turns):
     s = tms.get_shipment(awb)
     print("TMS status:", s["status"], "| next_attempt:", s.get("next_attempt"))
     print("Timeline events stored:",
-          len(requests.get(f"{SERVER}/api/timeline/{awb}").json()["events"]))
+          len(requests.get(f"{SERVER}/api/timeline/{awb}",
+                         auth=("ops", os.environ["OPS_PASSWORD"])).json()["events"]))
 
 
 run("CUSTOMER_NOT_REACHABLE", "hi", ["Kal subah aa jao", "haan theek hai"])
